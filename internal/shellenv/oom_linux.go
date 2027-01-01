@@ -65,14 +65,17 @@ func AttributeOOMKill(baseline uint64, haveBaseline bool, err error) error {
 
 func killedBySIGKILL(err error) bool {
 	var ee *exec.ExitError
-	if !errors.As(err, &ee) || ee == nil || ee.ProcessState == nil {
-		return false
+	if errors.As(err, &ee) && ee != nil && ee.ProcessState != nil {
+		if ee.ExitCode() == 137 {
+			return true
+		}
+		ws, ok := ee.Sys().(syscall.WaitStatus)
+		return ok && ws.Signaled() && ws.Signal() == syscall.SIGKILL
 	}
-	if ee.ExitCode() == 137 {
-		return true
+	var external interface {
+		KilledBySIGKILL() bool
 	}
-	ws, ok := ee.Sys().(syscall.WaitStatus)
-	return ok && ws.Signaled() && ws.Signal() == syscall.SIGKILL
+	return errors.As(err, &external) && external.KilledBySIGKILL()
 }
 
 func oomKillCount() (uint64, bool) {

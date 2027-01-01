@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/kunchenguid/no-mistakes/internal/rexlauncher"
 )
 
 // retryClassifier inspects an error and reports whether it should be retried,
@@ -252,6 +254,9 @@ var terminalNeedles = []struct {
 // errors so explicit cancellation is never silently retried.
 func classifyTransient(err error) (string, bool) {
 	if err == nil {
+		return "", false
+	}
+	if rexlauncher.IsLaunchError(err) {
 		return "", false
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {

@@ -46,13 +46,12 @@ func (a *copilotAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, erro
 
 	var stderrBuf []byte
 	var stderrWG sync.WaitGroup
-	started, err := startNativeAgentCommand(cmd, nativeAgentActivityObserver(opts, "copilot"), opts.RequireCompletedChildren)
+	started, err := a.startNativeCommand(ctx, cmd, opts, "copilot")
 	if err != nil {
 		return nil, fmt.Errorf("copilot start: %w", err)
 	}
 	defer started.closePipes()
 	pid := started.pid()
-	emitAgentStarted(opts, "copilot", pid)
 
 	stderrWG.Add(1)
 	go func() {

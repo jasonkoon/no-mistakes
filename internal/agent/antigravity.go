@@ -115,13 +115,12 @@ func (a *antigravityAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, 
 	cmd.Env = a.gitSafeEnv(opts.CWD)
 	shellenv.ConfigureShellCommand(cmd)
 
-	started, err := startNativeAgentCommand(cmd, nativeAgentActivityObserver(opts, "antigravity"), opts.RequireCompletedChildren)
+	started, err := a.startNativeCommand(ctx, cmd, opts, "antigravity")
 	if err != nil {
 		return nil, fmt.Errorf("antigravity start: %w", err)
 	}
 	defer started.closePipes()
 	pid := started.pid()
-	emitAgentStarted(opts, "antigravity", pid)
 
 	var stderrBuf []byte
 	var stderrWG sync.WaitGroup

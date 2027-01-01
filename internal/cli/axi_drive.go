@@ -30,6 +30,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline/steps"
+	"github.com/kunchenguid/no-mistakes/internal/rexlauncher"
 	"github.com/kunchenguid/no-mistakes/internal/runenv"
 	"github.com/kunchenguid/no-mistakes/internal/telemetry"
 	"github.com/kunchenguid/no-mistakes/internal/types"
@@ -296,6 +297,7 @@ func newAxiRunCmd() *cobra.Command {
 	cmd.Flags().StringArrayVar(&closesIssues, "closes", nil, "issue this PR closes when merged; repeat for multiple issues (42, owner/repo#42, or a nested GitLab project path)")
 	cmd.Flags().String("verification-plan", "", "capture a nonempty UTF-8 verification plan as separate run evidence (new runs only)")
 	bindCallerRestrictionsFlag(cmd)
+	bindRexSessionFlag(cmd)
 	bindPRTextFlags(cmd, &prTitle, &prBodyFile)
 	bindAxiWaitFlag(cmd, &wait)
 	bindPiProfileFlags(cmd, &model, &effort)
@@ -412,6 +414,15 @@ func runAxiRunWithPRText(cmd *cobra.Command, autoYes bool, skipSteps []types.Ste
 		return emitError(cmd, 2, err.Error())
 	}
 	ctx = callerrestrictions.WithLaunchRecord(ctx, restrictions)
+	rawRexSession, rexExplicit, rexErr := rexSessionFromFlags(cmd, globalCfg)
+	if rexErr != nil {
+		return emitError(cmd, 2, rexErr.Error())
+	}
+	resolvedRexSession, rexErr := resolveAndRequireDaemonRexSession(env.client, rawRexSession)
+	if rexErr != nil {
+		return emitError(cmd, 2, rexErr.Error())
+	}
+	ctx = rexlauncher.WithLaunchSession(ctx, resolvedRexSession)
 
 	branch, err := git.CurrentBranch(ctx, ".")
 	if err != nil {
@@ -467,6 +478,9 @@ func runAxiRunWithPRText(cmd *cobra.Command, autoYes bool, skipSteps []types.Ste
 			}
 			if !active.PiProfile.Matches(profile) {
 				return emitError(cmd, 2, "active run has a different Pi profile; omit --model/--effort to reattach")
+			}
+			if rexExplicit && active.RexSession != resolvedRexSession {
+				return emitError(cmd, 2, "active run has a different Rex session; omit --rex-session to reattach")
 			}
 			if err := conflictingActiveRunPRBaseBranch(active, baseBranch); err != nil {
 				return emitError(cmd, 2, err.Error(),
@@ -906,6 +920,9 @@ func triggerRunWithPRText(ctx context.Context, env *axiEnv, branch string, skipS
 	pushOptions = append(pushOptions, formatClosingIssueRefsPushOptions(closesIssues)...)
 	pushOptions = append(pushOptions, formatPRTextPushOptions(prText)...)
 	pushOptions = append(pushOptions, formatCallerRestrictionsPushOptions(restrictions)...)
+	if opt := formatRexSessionPushOption(rexlauncher.LaunchSession(ctx)); opt != "" {
+		pushOptions = append(pushOptions, opt)
+	}
 	if remote := integration.RequestedRemote(ctx); remote != "" {
 		pushOptions = append(pushOptions, baseRemotePushOptionPrefix+remote)
 	}
@@ -991,6 +1008,9 @@ func triggerRunWithPRText(ctx context.Context, env *axiEnv, branch string, skipS
 		if restrictions != nil && run.CallerRestrictionsDigest != restrictions.Digest() {
 			return "", fmt.Errorf("triggered run has conflicting caller restrictions")
 		}
+		if wantRex := rexlauncher.LaunchSession(ctx); wantRex != "" && run.RexSession != wantRex {
+			return "", fmt.Errorf("triggered run has a conflicting Rex session")
+		}
 		return run.ID, nil
 	}
 	if !shouldRerunAfterNoActiveRun(pushErr) {
@@ -1003,6 +1023,7 @@ func triggerRunWithPRText(ctx context.Context, env *axiEnv, branch string, skipS
 	params := rerunParams(env.repo.ID, branch, skipSteps, intent, baseBranch)
 	params.TranscriptHomes = homes
 	params.CallerRestrictions = restrictions
+	params.RexSession = rexlauncher.LaunchSession(ctx)
 	params.BaseRemote = integration.RequestedRemote(ctx)
 	params.CommitIdentity = identity
 	params.OmitIntent = omitIntent
@@ -1090,6 +1111,7 @@ func claimLaunchReceipt(ctx context.Context, client *ipc.Client, repoID, branch,
 	if err := client.Call(ipc.MethodClaimLaunchReceipt, &ipc.ClaimLaunchReceiptParams{
 		RepoID: repoID, Branch: branch, LaunchNonce: launchNonce, PiProfile: agentcfg.OptionalPiProfile(profiles),
 		ReviewerProfile:  agentcfg.OptionalReviewerProfile(profiles),
+		RexSession:       rexlauncher.LaunchSession(ctx),
 		SubmittedHeadSHA: submittedHeadSHA, ValidationGeneration: validationGeneration, IntentDigest: intentDigest, PRBaseBranch: baseBranch, OmitIntent: omitIntent,
 		PRTextDigest:             db.PRTextDigest(prText.Title, prText.Body),
 		CallerRestrictionsDigest: callerrestrictions.LaunchRecord(ctx).Digest(),
@@ -1102,6 +1124,9 @@ func claimLaunchReceipt(ctx context.Context, client *ipc.Client, repoID, branch,
 	}
 	if result.Receipt != nil && !result.Receipt.ReviewerProfile.Matches(agentcfg.OptionalReviewerProfile(profiles)) {
 		return nil, fmt.Errorf("launch receipt has a conflicting reviewer")
+	}
+	if wantRex := rexlauncher.LaunchSession(ctx); result.Receipt != nil && wantRex != "" && result.Receipt.RexSession != wantRex {
+		return nil, fmt.Errorf("launch receipt has a conflicting Rex session")
 	}
 	return result.Receipt, nil
 }
@@ -1129,6 +1154,9 @@ func triggerProofRun(ctx context.Context, env *axiEnv, branch, headSHA string, s
 	pushOptions = append(pushOptions, formatClosingIssueRefsPushOptions(closesIssues)...)
 	pushOptions = append(pushOptions, formatPRTextPushOptions(prText)...)
 	pushOptions = append(pushOptions, formatCallerRestrictionsPushOptions(restrictions)...)
+	if opt := formatRexSessionPushOption(rexlauncher.LaunchSession(ctx)); opt != "" {
+		pushOptions = append(pushOptions, opt)
+	}
 	if remote := integration.RequestedRemote(ctx); remote != "" {
 		pushOptions = append(pushOptions, baseRemotePushOptionPrefix+remote)
 	}
@@ -1164,6 +1192,7 @@ func triggerProofRun(ctx context.Context, env *axiEnv, branch, headSHA string, s
 		CallerRestrictions: restrictions,
 		CommitIdentity:     identity,
 		TranscriptHomes:    homes,
+		RexSession:         rexlauncher.LaunchSession(ctx),
 		BaseRemote:         integration.RequestedRemote(ctx),
 		RepoID:             env.repo.ID, Branch: branch, HeadSHA: headSHA, SkipSteps: skipSteps,
 		Intent: intent, LaunchNonce: launchNonce, ValidationGeneration: validationGeneration, PRBaseBranch: baseBranch, OmitIntent: omitIntent, PiProfile: profile, VerificationPlanID: planID,
@@ -1313,6 +1342,9 @@ func emitLaunchReceipt(cmd *cobra.Command, receipt ipc.LaunchReceipt) {
 			toon.Field{Key: "model", Value: receipt.ReviewerProfile.Model},
 			toon.Field{Key: "effort", Value: string(receipt.ReviewerProfile.Effort)},
 		)})
+	}
+	if receipt.RexSession != "" {
+		fields = append(fields, toon.Field{Key: "rex_session", Value: receipt.RexSession})
 	}
 	emitDoc(cmd, toon.Field{Key: "launch_receipt", Value: toon.NewObject(fields...)})
 }

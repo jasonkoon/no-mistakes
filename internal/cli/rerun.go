@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/kunchenguid/no-mistakes/internal/agentcfg"
+	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/daemon"
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
@@ -80,6 +81,15 @@ func newRerunCmd() *cobra.Command {
 				if err := requireDaemonCallerRestrictions(client, restrictions); err != nil {
 					return err
 				}
+				globalCfg, _ := config.LoadGlobal(p.ConfigFile())
+				rawRexSession, _, err := rexSessionFromFlags(cmd, globalCfg)
+				if err != nil {
+					return err
+				}
+				rexSession, err := resolveAndRequireDaemonRexSession(client, rawRexSession)
+				if err != nil {
+					return err
+				}
 				reviewer, err = resolveReviewer(client, repo.ID, reviewer)
 				if err != nil {
 					return err
@@ -121,7 +131,7 @@ func newRerunCmd() *cobra.Command {
 					return err
 				}
 				var result ipc.RerunResult
-				if err := client.Call(ipc.MethodRerun, &ipc.RerunParams{CommitIdentity: identity, CallerRestrictions: restrictions, TranscriptHomes: homes, RepoID: repo.ID, Branch: branch, Intent: intent, PRBaseBranch: baseBranch, OmitIntent: noPublishIntent, CallerHeadSHA: callerHead, PiProfile: profile, ReviewerProfile: reviewer, ClosingIssueRefs: closes, PRTitle: prText.Title, PRBody: prText.Body}, &result); err != nil {
+				if err := client.Call(ipc.MethodRerun, &ipc.RerunParams{CommitIdentity: identity, CallerRestrictions: restrictions, TranscriptHomes: homes, RexSession: rexSession, RepoID: repo.ID, Branch: branch, Intent: intent, PRBaseBranch: baseBranch, OmitIntent: noPublishIntent, CallerHeadSHA: callerHead, PiProfile: profile, ReviewerProfile: reviewer, ClosingIssueRefs: closes, PRTitle: prText.Title, PRBody: prText.Body}, &result); err != nil {
 					return fmt.Errorf("rerun pipeline: %w", err)
 				}
 
@@ -138,6 +148,7 @@ func newRerunCmd() *cobra.Command {
 	bindPiProfileFlags(cmd, &model, &effort)
 	bindReviewerFlags(cmd)
 	bindCallerRestrictionsFlag(cmd)
+	bindRexSessionFlag(cmd)
 	return cmd
 }
 

@@ -33,3 +33,5 @@ func processParentPID(pid int) (int, error) {
 		}
 	}
 }
+
+func processGroupID(int) (int, error) { return 0, nil }

@@ -16,6 +16,7 @@ import (
 	"unicode"
 
 	"github.com/kunchenguid/no-mistakes/internal/agentcfg"
+	"github.com/kunchenguid/no-mistakes/internal/rexlauncher"
 	"github.com/kunchenguid/no-mistakes/internal/runenv"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -345,6 +346,11 @@ type Options struct {
 	// harness on its own defaults, which is what every configuration that
 	// predates the common layer resolves to.
 	Profile agentcfg.Profile
+	// NativeLauncher, when non-nil, launches each native pipeline/review CLI
+	// command through a trusted foreground launcher (such as Rex Tab 2 panes)
+	// instead of spawning it directly in the background. Background-server
+	// adapters (opencode, rovodev) fail closed when this is set.
+	NativeLauncher NativeCommandLauncher
 }
 
 // resultFromUsage returns a Result carrying the adapter's parsed usage so a
@@ -1360,7 +1366,7 @@ func NewWithOptions(name types.AgentName, bin string, extraArgs []string, opts O
 	}
 	if target, ok := types.ACPTargetFor(name); ok {
 		rawCommand := types.ACPRawCommand(target, opts.ACPRegistryOverrides)
-		return &acpxAgent{bin: bin, target: target, rawCommand: rawCommand, model: opts.Profile.Model, disableProjectSettings: opts.DisableProjectSettings, subprocessContext: newSubprocessContext(opts.Environment)}, nil
+		return &acpxAgent{bin: bin, target: target, rawCommand: rawCommand, model: opts.Profile.Model, disableProjectSettings: opts.DisableProjectSettings, subprocessContext: newSubprocessContextWithLauncher(opts.Environment, opts.NativeLauncher)}, nil
 	}
 	// Mapped flags follow the operator's raw agent_args_override flags, so they
 	// still precede no-mistakes' managed flags in every adapter's argv. A knob
@@ -1374,26 +1380,32 @@ func NewWithOptions(name types.AgentName, bin string, extraArgs []string, opts O
 	}
 	switch name {
 	case types.AgentClaude:
-		return &claudeAgent{bin: bin, extraArgs: extraArgs, disableProjectSettings: opts.DisableProjectSettings, subprocessContext: newSubprocessContext(opts.Environment)}, nil
+		return &claudeAgent{bin: bin, extraArgs: extraArgs, disableProjectSettings: opts.DisableProjectSettings, subprocessContext: newSubprocessContextWithLauncher(opts.Environment, opts.NativeLauncher)}, nil
 	case types.AgentCodex:
-		return &codexAgent{bin: bin, extraArgs: extraArgs, disableProjectSettings: opts.DisableProjectSettings, subprocessContext: newSubprocessContext(opts.Environment)}, nil
+		return &codexAgent{bin: bin, extraArgs: extraArgs, disableProjectSettings: opts.DisableProjectSettings, subprocessContext: newSubprocessContextWithLauncher(opts.Environment, opts.NativeLauncher)}, nil
 	case types.AgentGrok:
-		return &grokAgent{bin: bin, extraArgs: extraArgs, disableProjectSettings: opts.DisableProjectSettings, subprocessContext: newSubprocessContext(opts.Environment)}, nil
+		return &grokAgent{bin: bin, extraArgs: extraArgs, disableProjectSettings: opts.DisableProjectSettings, subprocessContext: newSubprocessContextWithLauncher(opts.Environment, opts.NativeLauncher)}, nil
 	case types.AgentRovoDev:
+		if opts.NativeLauncher != nil {
+			return nil, &rexlauncher.LaunchError{Err: fmt.Errorf("agent %q runs as a persistent background HTTP server and cannot run in Rex Tab 2 foreground-pane mode; use a native CLI agent (claude, codex, pi, grok, copilot, antigravity, or acp:<target>)", name)}
+		}
 		return &rovodevAgent{bin: bin, extraArgs: extraArgs, subprocessContext: newSubprocessContext(opts.Environment)}, nil
 	case types.AgentOpenCode:
+		if opts.NativeLauncher != nil {
+			return nil, &rexlauncher.LaunchError{Err: fmt.Errorf("agent %q runs as a persistent background HTTP server and cannot run in Rex Tab 2 foreground-pane mode; use a native CLI agent (claude, codex, pi, grok, copilot, antigravity, or acp:<target>)", name)}
+		}
 		return &opencodeAgent{bin: bin, extraArgs: extraArgs, profile: opts.Profile, subprocessContext: newSubprocessContext(opts.Environment)}, nil
 	case types.AgentPi:
 		return &piAgent{
 			bin:                    bin,
 			extraArgs:              extraArgs,
 			disableProjectSettings: opts.DisableProjectSettings,
-			subprocessContext:      newSubprocessContext(opts.Environment),
+			subprocessContext:      newSubprocessContextWithLauncher(opts.Environment, opts.NativeLauncher),
 		}, nil
 	case types.AgentCopilot:
-		return &copilotAgent{bin: bin, extraArgs: extraArgs, subprocessContext: newSubprocessContext(opts.Environment)}, nil
+		return &copilotAgent{bin: bin, extraArgs: extraArgs, subprocessContext: newSubprocessContextWithLauncher(opts.Environment, opts.NativeLauncher)}, nil
 	case types.AgentAntigravity:
-		return &antigravityAgent{bin: bin, extraArgs: extraArgs, subprocessContext: newSubprocessContext(opts.Environment)}, nil
+		return &antigravityAgent{bin: bin, extraArgs: extraArgs, subprocessContext: newSubprocessContextWithLauncher(opts.Environment, opts.NativeLauncher)}, nil
 	default:
 		return nil, fmt.Errorf("unknown agent %q; valid options: auto, claude, codex, grok, rovodev, opencode, pi, copilot, cursor, devin, antigravity, acp:<target> (set 'agent' in ~/.no-mistakes/config.yaml)", name)
 	}

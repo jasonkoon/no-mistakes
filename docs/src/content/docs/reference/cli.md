@@ -162,6 +162,7 @@ no-mistakes axi run --intent "the user's goal" --pr-title "Add widget export" --
 | `--intent-file` | `string` | (none)  | Read intent from a file relative to the caller's working directory; exclusive with `--intent` |
 | `--verification-plan` | `string` | (none) | Path to a nonempty UTF-8 verification plan, at most 64 KiB (65,536 bytes), captured as separate evidence for a new run only |
 | `--caller-restrictions` | `string` | (none) | Capture a UTF-8 file of caller action restrictions as immutable instructions for every agent turn in a new run |
+| `--rex-session` | `string` | (none) | Bind this run's native pipeline/review agents to foreground panes on Tab 2 of the named Rex session (ID, label, or `$REX_BLOCK`); see [`rex_launcher`](/no-mistakes/reference/global-config/#rex_launcher) |
 | `-y`, `--yes`   | `bool`   | `false` | Auto-resolve eligible gates until a decision point or outcome                                       |
 | `--skip`        | `string`, repeatable | (none)  | Comma-separated pipeline steps to skip                                                               |
 | `--base-branch` | `string` | (none)  | Integration branch for this run only; overrides [`pr.base_branch`](/no-mistakes/reference/repo-config/#prbase_branch) |
@@ -886,6 +887,7 @@ from step 1 otherwise.
 | ---- | ---- | ------- | ----------- |
 | `--intent` | `string` | (none) | Explicit intent overriding inherited intent or fresh inference |
 | `--caller-restrictions` | `string` | inherited | Capture a replacement [caller-restrictions record](#caller-restrictions) for the new run |
+| `--rex-session` | `string` | inherited | Bind this rerun's native pipeline/review agents to foreground panes on Tab 2 of the named Rex session (ID, label, or `$REX_BLOCK`) |
 | `--no-publish-intent` | `bool` | `false` | Keep the generated `## Intent` section out of the PR body for this rerun (adds to the inherited decision; tighten-only) |
 | `--closes` | `string`, repeatable | (none) | Issue the PR fully resolves; adds to the [closing references](#closing-issues) inherited from the selected prior run |
 | `--pr-title` | `string` | (none) | Replace the inherited [supplied PR title](#supplied-pr-title-and-description); freshly passing it also updates an existing PR |

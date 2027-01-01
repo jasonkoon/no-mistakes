@@ -103,13 +103,12 @@ func (a *grokAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error) 
 
 	var stderrBuf []byte
 	var stderrWG sync.WaitGroup
-	started, err := startNativeAgentCommand(cmd, nativeAgentActivityObserver(opts, "grok"), opts.RequireCompletedChildren)
+	started, err := a.startNativeCommand(ctx, cmd, opts, "grok")
 	if err != nil {
 		return nil, fmt.Errorf("grok start: %w", err)
 	}
 	defer started.closePipes()
 	pid := started.pid()
-	emitAgentStarted(opts, "grok", pid)
 
 	stderrWG.Add(1)
 	go func() {

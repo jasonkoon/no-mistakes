@@ -626,3 +626,15 @@ func isTaskkillAlreadyGone(err error) bool {
 // detachFromTerminal is a no-op where there is no POSIX session or controlling
 // terminal for an interactive shell to contend for.
 func detachFromTerminal(cmd *exec.Cmd) {}
+
+// CancelProcessGroup, TerminateProcessGroup, and ProcessGroupActive are
+// Unix-only helpers used by the Rex Tab 2 foreground-pane launcher.
+func CancelProcessGroup(pgid int) error {
+	return errors.New("process-group cancellation is not supported on Windows")
+}
+
+func TerminateProcessGroup(pgid int) {}
+
+func ProcessGroupActive(pgid int, _ time.Duration) (bool, string, error) {
+	return false, "", errors.New("process-group completion cannot be verified on Windows")
+}

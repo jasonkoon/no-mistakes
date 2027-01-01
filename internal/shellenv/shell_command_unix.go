@@ -66,25 +66,35 @@ func ConfigureShellCommand(cmd *exec.Cmd) {
 		if cmd.Process == nil {
 			return os.ErrProcessDone
 		}
-		pgid := cmd.Process.Pid
-		err := syscall.Kill(-pgid, syscall.SIGTERM)
-		if errors.Is(err, syscall.ESRCH) {
-			return os.ErrProcessDone
-		}
-		if err != nil {
-			return err
-		}
-		// Escalate out of band. cmd.Cancel runs on the goroutine that owns
-		// cmd.Wait, so blocking here for the grace period would delay every
-		// cancellation by that long even when the group exits immediately.
-		go func() {
-			if groupGoneWithin(pgid, terminateGrace) {
-				return
-			}
-			_ = syscall.Kill(-pgid, syscall.SIGKILL)
-		}()
-		return nil
+		return CancelProcessGroup(cmd.Process.Pid)
 	}
+}
+
+// CancelProcessGroup sends SIGTERM to the verified process group pgid and
+// escalates out of band to SIGKILL if any member remains after terminateGrace.
+// It shares the exact cancellation contract used by ConfigureShellCommand so
+// externally hosted processes (such as Rex Tab 2 foreground agents) obey the
+// same graceful-then-forced shutdown rules.
+func CancelProcessGroup(pgid int) error {
+	if pgid <= 1 {
+		return os.ErrProcessDone
+	}
+	err := syscall.Kill(-pgid, syscall.SIGTERM)
+	if errors.Is(err, syscall.ESRCH) {
+		return os.ErrProcessDone
+	}
+	if err != nil {
+		return err
+	}
+	// Escalate out of band. Callers on the wait/cancel goroutine should not
+	// block for the grace period when the group exits immediately.
+	go func() {
+		if groupGoneWithin(pgid, terminateGrace) {
+			return
+		}
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	}()
+	return nil
 }
 
 // ConfigureCooperativeShellCommand is identical to ConfigureShellCommand on
@@ -138,7 +148,17 @@ func TerminateShellCommandGroup(cmd *exec.Cmd) {
 	}
 	// Negative PID targets the whole group (Setpgid made the leader's PID the
 	// group ID). errors.Is(ESRCH) is the expected, benign "no survivors" case.
-	pgid := cmd.Process.Pid
+	TerminateProcessGroup(cmd.Process.Pid)
+}
+
+// TerminateProcessGroup sends SIGTERM to the verified process group pgid,
+// waits up to terminateGrace for it to empty, and escalates to SIGKILL if any
+// member survives. Passing pgid <= 1 is a no-op so init or the caller's own
+// group can never be targeted by accident.
+func TerminateProcessGroup(pgid int) {
+	if pgid <= 1 {
+		return
+	}
 	if err := syscall.Kill(-pgid, syscall.SIGTERM); err != nil {
 		return
 	}
@@ -159,14 +179,31 @@ func TerminateShellCommandGroup(cmd *exec.Cmd) {
 // probes saw members still returns those last-observed members, since the
 // probe's error refuses completion without identifying anyone.
 func ShellCommandGroupActive(cmd *exec.Cmd, window time.Duration) (active bool, detail string, err error) {
-	return shellCommandGroupActive(cmd, window, func(ctx context.Context) ([]byte, error) {
-		return shellCommandGroupPS(ctx, cmd.Process.Pid)
+	if cmd == nil || cmd.Process == nil {
+		return false, "", errors.New("command was not started")
+	}
+	return ProcessGroupActive(cmd.Process.Pid, window)
+}
+
+// ProcessGroupActive reports whether the verified process group pgid still
+// holds a live non-zombie member after its leader exited, re-probing on a fixed
+// cadence until window elapses.
+func ProcessGroupActive(pgid int, window time.Duration) (active bool, detail string, err error) {
+	return processGroupActive(pgid, window, func(ctx context.Context) ([]byte, error) {
+		return shellCommandGroupPS(ctx, pgid)
 	})
 }
 
 func shellCommandGroupActive(cmd *exec.Cmd, window time.Duration, ps func(context.Context) ([]byte, error)) (active bool, detail string, err error) {
 	if cmd == nil || cmd.Process == nil {
 		return false, "", errors.New("command was not started")
+	}
+	return processGroupActive(cmd.Process.Pid, window, ps)
+}
+
+func processGroupActive(pgid int, window time.Duration, ps func(context.Context) ([]byte, error)) (active bool, detail string, err error) {
+	if pgid <= 1 {
+		return false, "", errors.New("invalid process group")
 	}
 	deadline := time.Now().Add(window)
 	var lastMembers []groupMember
@@ -176,7 +213,7 @@ func shellCommandGroupActive(cmd *exec.Cmd, window time.Duration, ps func(contex
 			// A zero-window call still needs one verifiable snapshot.
 			timeout = 100 * time.Millisecond
 		}
-		live, members, err := probeShellCommandGroup(cmd.Process.Pid, timeout, ps)
+		live, members, err := probeShellCommandGroup(pgid, timeout, ps)
 		if len(members) > 0 {
 			lastMembers = members
 		}

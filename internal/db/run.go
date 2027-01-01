@@ -13,6 +13,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/callerrestrictions"
 	"github.com/kunchenguid/no-mistakes/internal/closingissues"
 	"github.com/kunchenguid/no-mistakes/internal/integration"
+	"github.com/kunchenguid/no-mistakes/internal/rexlauncher"
 	"github.com/kunchenguid/no-mistakes/internal/runenv"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 	"github.com/kunchenguid/no-mistakes/internal/verificationplan"
@@ -123,6 +124,9 @@ type Run struct {
 	QuotaRouting       string
 	VerificationPlan   *verificationplan.Snapshot
 	CallerRestrictions *callerrestrictions.Record
+	// RexSession pins the canonical Rex session ID for runs whose pipeline
+	// agents launch as foreground jobs in Tab 2 panes. Immutable once recorded.
+	RexSession *string
 	// ClosingIssueRefs are the explicit issues (axi run --closes) the generated
 	// PR should close, canonicalized by internal/closingissues.
 	ClosingIssueRefs []string
@@ -148,7 +152,7 @@ type Run struct {
 const runColumns = `id, repo_id, branch, head_sha, base_sha, worktree_dir, submitted_head_sha, no_mistakes_version, no_mistakes_build_sha, review_approved_head_sha, status, pr_url, pr_state, pr_state_observed_at, ci_ready_at, ci_ready_no_ci, ci_released_at, last_pushed_sha, push_target_kind, push_target_fingerprint, push_ref, last_pushed_at, push_generation, push_active, terminal_head_verified_at, custody_returned_at, error, awaiting_agent_since, parked_ms, intent, intent_source, intent_session_id, intent_score, intent_check_json, launch_nonce, launch_validation_generation, launch_intent_digest, launch_receipt_claimed_at, pr_base_branch, omit_intent, pi_profile, quota_routing, verification_plan, closing_issue_refs, closing_issue_refs_locked_at, pr_title, pr_body, pr_title_fresh, pr_body_fresh, pr_text_applied_at, evidence_dir, transcript_homes, created_at, updated_at, reviewer_profile, integration_destination`
 
 func (d *DB) runColumns() (string, error) {
-	return d.readProjection("runs", runColumns+", caller_restrictions", runScanTargets(&Run{}, &sql.NullString{})...)
+	return d.readProjection("runs", runColumns+", caller_restrictions, rex_session", runScanTargets(&Run{}, &sql.NullString{})...)
 }
 
 func runScanTargets(r *Run, storedClosingIssues *sql.NullString) []any {
@@ -167,6 +171,7 @@ func runScanTargets(r *Run, storedClosingIssues *sql.NullString) []any {
 		&r.ReviewerProfile,
 		&r.Integration,
 		&r.CallerRestrictions,
+		&r.RexSession,
 	}
 }
 
@@ -285,8 +290,21 @@ func (d *DB) InsertRunWithDestination(repoID, branch, headSHA, baseSHA string, i
 // InsertRunWithDestinationAndCallerRestrictions captures both immutable inputs
 // in the creation write, before any agent or recovery observer sees the run.
 func (d *DB) InsertRunWithDestinationAndCallerRestrictions(repoID, branch, headSHA, baseSHA string, intent *RunIntent, launchNonce, validationGeneration, intentDigest, prBaseBranch string, omitIntent bool, plan *verificationplan.Snapshot, prText RunPRText, homes *runenv.TranscriptHomes, destination *integration.Destination, restrictions *callerrestrictions.Record, profiles ...agentcfg.RunSelection) (*Run, error) {
+	return d.InsertRunWithRexSession(repoID, branch, headSHA, baseSHA, intent, launchNonce, validationGeneration, intentDigest, prBaseBranch, omitIntent, plan, prText, homes, destination, restrictions, "", profiles...)
+}
+
+// InsertRunWithRexSession captures all immutable launch bindings, including an
+// optional canonical Rex session ID, in the creation write before any agent or
+// recovery observer sees the run.
+func (d *DB) InsertRunWithRexSession(repoID, branch, headSHA, baseSHA string, intent *RunIntent, launchNonce, validationGeneration, intentDigest, prBaseBranch string, omitIntent bool, plan *verificationplan.Snapshot, prText RunPRText, homes *runenv.TranscriptHomes, destination *integration.Destination, restrictions *callerrestrictions.Record, rexSession string, profiles ...agentcfg.RunSelection) (*Run, error) {
 	if err := restrictions.Validate(); err != nil {
 		return nil, err
+	}
+	rexSession = strings.TrimSpace(rexSession)
+	if rexSession != "" {
+		if err := rexlauncher.ValidateSessionTarget(rexSession); err != nil {
+			return nil, err
+		}
 	}
 	pin := agentcfg.OptionalPiProfile(profiles)
 	if err := pin.Validate(); err != nil {
@@ -317,6 +335,9 @@ func (d *DB) InsertRunWithDestinationAndCallerRestrictions(repoID, branch, headS
 		CreatedAt:          ts,
 		UpdatedAt:          ts,
 	}
+	if rexSession != "" {
+		r.RexSession = &rexSession
+	}
 	if plan != nil {
 		r.ID = plan.ID
 		r.VerificationPlan = plan
@@ -346,8 +367,8 @@ func (d *DB) InsertRunWithDestinationAndCallerRestrictions(repoID, branch, headS
 		r.PRBodyFresh = !prText.InheritedBody
 	}
 	_, err := d.sql.Exec(
-		`INSERT INTO runs (id, repo_id, branch, head_sha, base_sha, submitted_head_sha, no_mistakes_version, no_mistakes_build_sha, status, pr_state, intent, intent_source, intent_session_id, intent_score, launch_nonce, launch_validation_generation, launch_intent_digest, pr_base_branch, omit_intent, pi_profile, verification_plan, pr_title, pr_body, pr_title_fresh, pr_body_fresh, transcript_homes, created_at, updated_at, reviewer_profile, integration_destination, caller_restrictions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'none', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.ID, r.RepoID, r.Branch, r.HeadSHA, r.BaseSHA, headSHA, r.NoMistakesVersion, r.NoMistakesBuildSHA, r.Status, r.Intent, r.IntentSource, r.IntentSessionID, r.IntentScore, r.LaunchNonce, r.LaunchValidationGeneration, r.LaunchIntentDigest, r.PRBaseBranch, r.OmitIntent, r.PiProfile, r.VerificationPlan, r.PRTitle, r.PRBody, r.PRTitleFresh, r.PRBodyFresh, r.TranscriptHomes, r.CreatedAt, r.UpdatedAt, r.ReviewerProfile, r.Integration, r.CallerRestrictions,
+		`INSERT INTO runs (id, repo_id, branch, head_sha, base_sha, submitted_head_sha, no_mistakes_version, no_mistakes_build_sha, status, pr_state, intent, intent_source, intent_session_id, intent_score, launch_nonce, launch_validation_generation, launch_intent_digest, pr_base_branch, omit_intent, pi_profile, verification_plan, pr_title, pr_body, pr_title_fresh, pr_body_fresh, transcript_homes, created_at, updated_at, reviewer_profile, integration_destination, caller_restrictions, rex_session) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'none', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.RepoID, r.Branch, r.HeadSHA, r.BaseSHA, headSHA, r.NoMistakesVersion, r.NoMistakesBuildSHA, r.Status, r.Intent, r.IntentSource, r.IntentSessionID, r.IntentScore, r.LaunchNonce, r.LaunchValidationGeneration, r.LaunchIntentDigest, r.PRBaseBranch, r.OmitIntent, r.PiProfile, r.VerificationPlan, r.PRTitle, r.PRBody, r.PRTitleFresh, r.PRBodyFresh, r.TranscriptHomes, r.CreatedAt, r.UpdatedAt, r.ReviewerProfile, r.Integration, r.CallerRestrictions, r.RexSession,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("insert run: %w", err)

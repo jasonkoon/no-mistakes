@@ -51,6 +51,13 @@ daemon_connect_timeout: "3s"
 daemon:
   service_manager: auto # or: never
 
+rex_launcher:
+  enabled: false
+  rex_path: rex
+  session: ""
+  split_direction: right # right | left | above | below
+  focus: false
+
 branch_sync_remote_timeout: "60s"
 
 gate_reconcile_interval: "2m"
@@ -535,6 +542,24 @@ values for that run. See [per-run reviewer profiles](#per-run-reviewer-profiles)
 for independent reviewer selection and its precedence over both mechanisms.
 Eval capture strips these profiles so replay candidates remain
 authoritative.
+
+### rex_launcher
+
+Opt-in, global-only configuration for launching every native pipeline and review agent as a foreground job in its own terminal pane on Tab 2 of a bound [Rex](https://www.superlogical.com/rex/docs) session. Repository `.no-mistakes.yaml` files cannot set, override, or disable this block.
+
+| Field             | Type     | Default | Description |
+| ----------------- | -------- | ------- | ----------- |
+| `enabled`         | `bool`   | `false` | Require Rex Tab 2 foreground-pane execution for every run |
+| `rex_path`        | `string` | `rex`   | Executable name or path for the `rex` CLI |
+| `session`         | `string` | `""`    | Optional default Rex session (ID, label, or full block ID); overridden by per-run `--rex-session` |
+| `split_direction` | `string` | `right` | Direction used when splitting an existing Tab 2 (`right`, `left`, `above`, `below`) |
+| `focus`           | `bool`   | `false` | Whether creating or splitting a Tab 2 pane moves focus to the new pane |
+
+How it works:
+
+- **Tab 2 placement:** For each native pipeline/review agent invocation (`claude`, `codex`, `pi`, `grok`, `copilot`, `antigravity`, `acp:*`), no-mistakes inspects the bound Rex session. If only Tab 1 exists, it creates Tab 2; if Tab 2 already exists, it splits an anchor pane on Tab 2. Cleanup closes only the single owned reviewer block (`rex block close`), never unrelated panes or a shared Tab 2.
+- **Verified PID and process-group binding:** The Tab 2 pane starts no-mistakes' internal launcher helper directly (`--shell=none`). Before the agent binary executes, the daemon authenticates the helper's PID via kernel peer credentials (`SO_PEERCRED` / `LOCAL_PEERPID`), cross-checks `rex block call process` for the owned block, verifies that the process leads its own dedicated process group (`PGID == PID`), persists `step_results.agent_pid`, and transfers stdin/stdout/stderr pipe descriptors and the launch spec over a private `0600` Unix socket (never via saved Rex `--env` metadata or argv). The helper then replaces itself with the real agent binary via `execve`, so PID/PGID gate-context authentication, context cancellation (`SIGTERM` -> `SIGKILL` on `-PGID`), and `RequireCompletedChildren` surviving-child probes all govern the real Tab 2 reviewer process. Live stdout/stderr output is mirrored non-blockingly into the Tab 2 pane while preserving lossless native streams.
+- **Per-run binding and fail-closed semantics:** Passing `--rex-session <target>` on `no-mistakes axi run` or `no-mistakes rerun` (or `-o no-mistakes.rex-session=<base64>` on a gate push) activates Rex Tab 2 mode for that run even when `rex_launcher.enabled` is `false`. When `rex_launcher.enabled` is `true` and `rex_launcher.session` is empty, `axi run`, `rerun`, and `notify-push` capture the caller's `REX_SESSION` or `REX_BLOCK` and resolve it to a canonical `session:<uuid>` before starting the run. If `rex` is missing, the Rex server is unreachable (`--autostart=false`), no session is bound, the bound session does not exist, or a background-server agent (`opencode`, `rovodev`) is selected, the run fails closed rather than silently falling back to background execution.
 
 ### agent_args_override
 

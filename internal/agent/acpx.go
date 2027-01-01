@@ -76,14 +76,13 @@ func (a *acpxAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error) 
 	if err != nil {
 		return nil, fmt.Errorf("acpx stdin pipe: %w", err)
 	}
-	started, err := startNativeAgentCommand(cmd, nativeAgentActivityObserver(opts, a.Name()), opts.RequireCompletedChildren)
+	started, err := a.startNativeCommand(ctx, cmd, opts, a.Name())
 	if err != nil {
 		_ = stdin.Close()
 		return nil, fmt.Errorf("acpx start: %w", err)
 	}
 	defer started.closePipes()
 	pid := started.pid()
-	emitAgentStarted(opts, a.Name(), pid)
 
 	stdinErrCh := writeNativeAgentStdin(stdin, prompt)
 

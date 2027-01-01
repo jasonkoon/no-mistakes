@@ -230,7 +230,11 @@ type GlobalConfig struct {
 	// Daemon configures how this machine runs the background daemon.
 	// Global-only: it decides whether a per-user service is installed on the
 	// operator's machine, so no pushed branch may set it.
-	Daemon            DaemonConfig  `yaml:"-"`
+	Daemon DaemonConfig `yaml:"-"`
+	// RexLauncher configures the opt-in Rex Tab 2 foreground-pane launcher for
+	// pipeline/review agents. Global-only: no repository config may enable,
+	// disable, or retarget the operator's multiplexer executable or session.
+	RexLauncher       RexLauncher   `yaml:"-"`
 	CITimeout         time.Duration `yaml:"-"`
 	StepQuietWarning  time.Duration `yaml:"-"`
 	AgentTimeout      time.Duration `yaml:"-"`
@@ -321,6 +325,7 @@ type globalConfigRaw struct {
 	WorktreeRoots             map[string]string          `yaml:"worktree_roots"`
 	Worktree                  WorktreeRaw                `yaml:"worktree"`
 	Daemon                    DaemonConfigRaw            `yaml:"daemon"`
+	RexLauncher               RexLauncherRaw             `yaml:"rex_launcher"`
 	CITimeout                 string                     `yaml:"ci_timeout"`
 	DaemonConnectTimeout      string                     `yaml:"daemon_connect_timeout"`
 	BranchSyncRemoteTimeout   string                     `yaml:"branch_sync_remote_timeout"`
@@ -1092,6 +1097,7 @@ type Config struct {
 	SessionReuse              bool
 	Eval                      Eval
 	Worktree                  Worktree
+	RexLauncher               RexLauncher
 	Commands                  Commands
 	CommandOverrides          map[string]CommandOverride
 	// ReviewAgentTimeoutTightened is set when the trusted repository's
@@ -2832,9 +2838,10 @@ func DefaultGlobalConfig() *GlobalConfig {
 			ExpectedRunLength: DefaultQuotaExpectedRunLength,
 			ReadTimeout:       DefaultQuotaReadTimeout,
 		},
-		Eval:     evalDefaults(),
-		Worktree: worktreeDefaults(),
-		Daemon:   DaemonConfig{ServiceManager: DaemonServiceManagerAuto},
+		Eval:        evalDefaults(),
+		Worktree:    worktreeDefaults(),
+		Daemon:      DaemonConfig{ServiceManager: DaemonServiceManagerAuto},
+		RexLauncher: rexLauncherDefaults(),
 	}
 }
 
@@ -3224,6 +3231,11 @@ func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 	if err := applyQuotaRoutingOverrides(&cfg.QuotaRouting, raw.QuotaRouting); err != nil {
 		return nil, err
 	}
+	rexCfg, err := resolveRexLauncher(raw.RexLauncher)
+	if err != nil {
+		return nil, err
+	}
+	cfg.RexLauncher = rexCfg
 	if raw.ForgeProfiles != nil {
 		profiles, err := normalizeForgeProfiles(raw.ForgeProfiles)
 		if err != nil {
@@ -3432,6 +3444,7 @@ func parseRepoConfig(data []byte) (*RepoConfig, error) {
 	var globalOnly struct {
 		QuotaRouting yaml.Node `yaml:"quota_routing"`
 		EvidenceDir  yaml.Node `yaml:"evidence_dir"`
+		RexLauncher  yaml.Node `yaml:"rex_launcher"`
 	}
 	if err := yaml.Unmarshal(data, &globalOnly); err != nil {
 		return nil, fmt.Errorf("parse repo config: %w", err)
@@ -3441,6 +3454,9 @@ func parseRepoConfig(data []byte) (*RepoConfig, error) {
 	}
 	if !globalOnly.EvidenceDir.IsZero() {
 		return nil, fmt.Errorf("evidence_dir is global-only; configure it in ~/.no-mistakes/config.yaml on this machine")
+	}
+	if !globalOnly.RexLauncher.IsZero() {
+		return nil, fmt.Errorf("rex_launcher is global-only; configure it in ~/.no-mistakes/config.yaml on this machine")
 	}
 	cfg := &RepoConfig{}
 	if err := yaml.Unmarshal(data, cfg); err != nil {
@@ -4627,6 +4643,7 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 		// is global-only for the same reason (see GlobalConfig.Worktree).
 		Eval:           global.Eval,
 		Worktree:       global.Worktree,
+		RexLauncher:    global.RexLauncher,
 		Commands:       repo.Commands,
 		Gates:          copyGates(repo.Gates),
 		IgnorePatterns: repo.IgnorePatterns,
