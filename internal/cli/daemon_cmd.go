@@ -17,6 +17,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/lifecycle"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
+	"github.com/kunchenguid/no-mistakes/internal/rexlauncher"
 	"github.com/kunchenguid/no-mistakes/internal/runenv"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 	"github.com/spf13/cobra"
@@ -193,6 +194,10 @@ func newDaemonNotifyPushCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			rexSession, err := parseRexSessionPushOptions(pushOptions)
+			if err != nil {
+				return err
+			}
 			gatePath, err := normalizeNotifyGatePath(gate)
 			if err != nil {
 				return err
@@ -217,6 +222,18 @@ func newDaemonNotifyPushCmd() *cobra.Command {
 			if err := requireDaemonCallerRestrictions(client, restrictions); err != nil {
 				return err
 			}
+			if rexSession == "" {
+				if globalCfg, cfgErr := config.LoadGlobal(p.ConfigFile()); cfgErr == nil && globalCfg.RexLauncher.Enabled && strings.TrimSpace(globalCfg.RexLauncher.Session) == "" {
+					rexSession = rexlauncher.CaptureEnvSession()
+				}
+			}
+			if rexSession != "" {
+				resolvedRex, rexErr := resolveAndRequireDaemonRexSession(client, rexSession)
+				if rexErr != nil {
+					return rexErr
+				}
+				rexSession = resolvedRex
+			}
 			homes := runenv.CaptureTranscriptHomes()
 			identity, err := parseCommitIdentityPushOptions(pushOptions)
 			if err != nil {
@@ -235,6 +252,7 @@ func newDaemonNotifyPushCmd() *cobra.Command {
 				CallerRestrictions:     restrictions,
 				CommitIdentity:         identity,
 				TranscriptHomes:        homes,
+				RexSession:             rexSession,
 				Gate:                   gatePath,
 				Ref:                    ref,
 				Old:                    oldSHA,

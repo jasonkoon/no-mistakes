@@ -105,13 +105,12 @@ func (a *codexAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error)
 
 	var stderrBuf []byte
 	var stderrWG sync.WaitGroup
-	started, err := startNativeAgentCommand(cmd, nativeAgentActivityObserver(opts, "codex"), opts.RequireCompletedChildren)
+	started, err := a.startNativeCommand(ctx, cmd, opts, "codex")
 	if err != nil {
 		return nil, fmt.Errorf("codex start: %w", err)
 	}
 	defer started.closePipes()
 	pid := started.pid()
-	emitAgentStarted(opts, "codex", pid)
 
 	stderrWG.Add(1)
 	go func() {

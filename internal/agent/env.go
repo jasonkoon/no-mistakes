@@ -1,6 +1,9 @@
 package agent
 
 import (
+	"context"
+	"os/exec"
+
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/runenv"
 )
@@ -28,14 +31,34 @@ const GateRoleEnvVar = "NO_MISTAKES_GATE"
 // cannot drop or weaken it.
 const CompactAdviserDisableEnvVar = "COMPACT_ADVISER_DISABLE"
 
-// subprocessContext centralizes environment policy shared by every agent
-// adapter, including persistent server-backed adapters.
+// subprocessContext centralizes environment and process-launch policy shared by
+// every agent adapter, including persistent server-backed adapters.
 type subprocessContext struct {
-	environment runenv.Overlay
+	environment    runenv.Overlay
+	nativeLauncher NativeCommandLauncher
 }
 
 func newSubprocessContext(environment runenv.Overlay) subprocessContext {
 	return subprocessContext{environment: environment.Clone()}
+}
+
+func newSubprocessContextWithLauncher(environment runenv.Overlay, launcher NativeCommandLauncher) subprocessContext {
+	return subprocessContext{environment: environment.Clone(), nativeLauncher: launcher}
+}
+
+func (c subprocessContext) startNativeCommand(ctx context.Context, cmd *exec.Cmd, opts RunOpts, name string) (*nativeAgentCommand, error) {
+	return startNativeAgentCommandWithLauncher(
+		ctx,
+		c.nativeLauncher,
+		cmd,
+		opts,
+		name,
+		nativeAgentActivityObserver(opts, name),
+		opts.RequireCompletedChildren,
+		func(pid int) {
+			emitAgentStarted(opts, name, pid)
+		},
+	)
 }
 
 func (c subprocessContext) gitSafeEnv(dir string, extra ...[]string) []string {

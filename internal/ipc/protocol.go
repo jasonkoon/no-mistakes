@@ -25,6 +25,7 @@ const (
 	MethodProbeTranscriptHomes      = "probe_transcript_homes"
 	MethodProbeCallerRestrictions   = "probe_caller_restrictions"
 	MethodProbeCommitIdentity       = "probe_commit_identity"
+	MethodProbeRexSession           = "probe_rex_session"
 	MethodReleaseVerificationPlan   = "release_verification_plan"
 	MethodCaptureVerificationPlan   = "capture_verification_plan"
 	MethodStartFreshRun             = "start_fresh_run"
@@ -99,6 +100,7 @@ type PushReceivedParams struct {
 	ReviewerProfile    *agentcfg.ReviewerProfile  `json:"reviewer_profile,omitempty"`
 	VerificationPlanID string                     `json:"verification_plan_id,omitempty"`
 	PiProfile          *agentcfg.PiProfile        `json:"pi_profile,omitempty"`
+	RexSession         string                     `json:"rex_session,omitempty"`
 	// Gate is the absolute path to the gate bare repo.
 	Gate                 string           `json:"gate"`
 	Ref                  string           `json:"ref"`
@@ -139,6 +141,7 @@ type StartFreshRunParams struct {
 	ReviewerProfile    *agentcfg.ReviewerProfile  `json:"reviewer_profile,omitempty"`
 	VerificationPlanID string                     `json:"verification_plan_id,omitempty"`
 	PiProfile          *agentcfg.PiProfile        `json:"pi_profile,omitempty"`
+	RexSession         string                     `json:"rex_session,omitempty"`
 
 	RepoID               string           `json:"repo_id"`
 	Branch               string           `json:"branch"`
@@ -204,11 +207,25 @@ type ProbeTranscriptHomesResult struct {
 	OK bool `json:"ok"`
 }
 
+// ProbeRexSessionParams optionally asks the daemon to resolve and verify a Rex
+// session target (ID, label, or $REX_BLOCK) before pushing.
+type ProbeRexSessionParams struct {
+	Session string `json:"session,omitempty"`
+}
+
+// ProbeRexSessionResult confirms the daemon honors per-run Rex session binding
+// and returns the canonical session_id when a session target was supplied.
+type ProbeRexSessionResult struct {
+	OK        bool   `json:"ok"`
+	SessionID string `json:"session_id,omitempty"`
+}
+
 // ClaimLaunchReceiptParams identifies one exact opaque receipt binding.
 // Generic run/status surfaces never expose launch bindings or intent digests.
 type ClaimLaunchReceiptParams struct {
 	ReviewerProfile *agentcfg.ReviewerProfile `json:"reviewer_profile,omitempty"`
 	PiProfile       *agentcfg.PiProfile       `json:"pi_profile,omitempty"`
+	RexSession      string                    `json:"rex_session,omitempty"`
 
 	RepoID               string `json:"repo_id"`
 	Branch               string `json:"branch"`
@@ -305,8 +322,9 @@ type RerunParams struct {
 	ClosingIssueRefs []string `json:"closing_issue_refs,omitempty"`
 	// PRTitle and PRBody each replace the selected run's supplied value when
 	// set; an unset field inherits it.
-	PRTitle string `json:"pr_title,omitempty"`
-	PRBody  string `json:"pr_body,omitempty"`
+	PRTitle    string `json:"pr_title,omitempty"`
+	PRBody     string `json:"pr_body,omitempty"`
+	RexSession string `json:"rex_session,omitempty"`
 }
 
 // RetryRunParams asks the daemon to continue a failed run from its failed
@@ -452,6 +470,7 @@ type PushReceivedResult struct {
 type LaunchReceipt struct {
 	ReviewerProfile *agentcfg.ReviewerProfile `json:"reviewer_profile,omitempty"`
 	PiProfile       *agentcfg.PiProfile       `json:"pi_profile,omitempty"`
+	RexSession      string                    `json:"rex_session,omitempty"`
 
 	RunID                string `json:"run_id"`
 	Disposition          string `json:"disposition"`
@@ -600,6 +619,7 @@ type RunInfo struct {
 	ReviewerProfile          *agentcfg.ReviewerProfile  `json:"reviewer_profile,omitempty"`
 	VerificationPlan         *verificationplan.Snapshot `json:"verification_plan"`
 	PiProfile                *agentcfg.PiProfile        `json:"pi_profile,omitempty"`
+	RexSession               string                     `json:"rex_session,omitempty"`
 
 	ID               string          `json:"id"`
 	RepoID           string          `json:"repo_id"`

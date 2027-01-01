@@ -22,6 +22,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline/steps"
 	"github.com/kunchenguid/no-mistakes/internal/reviewqa"
+	"github.com/kunchenguid/no-mistakes/internal/rexlauncher"
 	"github.com/kunchenguid/no-mistakes/internal/safeurl"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 	"gopkg.in/yaml.v3"
@@ -147,6 +148,9 @@ func (m *RunManager) HandleRetry(ctx context.Context, repoID, branch, runID, cal
 			profiles = append(profiles, agentcfg.InheritReviewerProfile(source.ReviewerProfile))
 		}
 		ctx = callerrestrictions.WithLaunchRecord(ctx, source.CallerRestrictions)
+		if source.RexSession != nil {
+			ctx = rexlauncher.WithLaunchSession(ctx, *source.RexSession)
+		}
 		continuation, err := m.startRunWithIntentSourceLocked(ctx, repo, branch, source.HeadSHA, source.BaseSHA, "retry", nil, "", "", "", "", "", prBaseBranch, source.OmitIntent, inheritablePRURL(source), "", source.ClosingIssueRefs, inheritRunPRText(source, db.RunPRText{}), launch, source.TranscriptHomes, profiles...)
 		link = launch.link
 		link.RunID = continuation

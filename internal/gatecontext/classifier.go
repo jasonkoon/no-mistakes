@@ -56,12 +56,14 @@ type Result struct {
 }
 
 // Inspector combines canonical managed Git identity with authenticated IPC
-// peer ancestry. ParentPID exists for deterministic tests; production callers
-// leave it nil to use the platform process table.
+// peer ancestry and process-group membership. ParentPID and ProcessGroupID
+// exist for deterministic tests; production callers leave them nil to use the
+// platform process table.
 type Inspector struct {
-	DB        *db.DB
-	Paths     *paths.Paths
-	ParentPID func(int) (int, error)
+	DB             *db.DB
+	Paths          *paths.Paths
+	ParentPID      func(int) (int, error)
+	ProcessGroupID func(int) (int, error)
 }
 
 // Inspect classifies a caller without mutating repositories, runs, refs,
@@ -107,9 +109,23 @@ func (i Inspector) Inspect(ctx context.Context, req Request) (Result, error) {
 			result.Nested = true
 			result.DaemonDescendant = true
 		}
+		peerPGID := 0
+		if len(active) > 0 {
+			pgidFn := i.ProcessGroupID
+			if pgidFn == nil && i.ParentPID == nil {
+				pgidFn = processGroupID
+			}
+			if pgidFn != nil {
+				pgid, pgidErr := pgidFn(req.PeerPID)
+				if pgidErr != nil {
+					return result, fmt.Errorf("gate execution context: inspect authenticated peer process group: %w", pgidErr)
+				}
+				peerPGID = pgid
+			}
+		}
 		var matches []activeAgentStep
 		for _, step := range active {
-			if step.agentPID > 0 && chain[step.agentPID] {
+			if step.agentPID > 0 && (chain[step.agentPID] || (peerPGID > 1 && peerPGID == step.agentPID)) {
 				matches = append(matches, step)
 			}
 		}

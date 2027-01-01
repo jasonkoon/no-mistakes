@@ -30,6 +30,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/procreap"
+	"github.com/kunchenguid/no-mistakes/internal/rexlauncher"
 	"github.com/kunchenguid/no-mistakes/internal/shellenv"
 	"github.com/kunchenguid/no-mistakes/internal/telemetry"
 	"github.com/kunchenguid/no-mistakes/internal/types"
@@ -1418,6 +1419,11 @@ func registerHandlers(srv *ipc.Server, mgr *RunManager, d *db.DB, shutdown func(
 		if !run.ReviewerProfile.Matches(p.ReviewerProfile) {
 			return nil, fmt.Errorf("conflicting launch_nonce: reviewer differs from run pin")
 		}
+		if requestedRex := strings.TrimSpace(p.RexSession); requestedRex != "" {
+			if run.RexSession == nil || *run.RexSession != requestedRex {
+				return nil, fmt.Errorf("conflicting launch_nonce: Rex session differs from run binding")
+			}
+		}
 		if !launchPRBaseBranchMatches(run, prBaseBranch) {
 			return nil, conflictingLaunchPRBaseBranch(p.LaunchNonce)
 		}
@@ -1457,6 +1463,27 @@ func registerHandlers(srv *ipc.Server, mgr *RunManager, d *db.DB, shutdown func(
 	})
 	srv.Handle(ipc.MethodProbeCommitIdentity, func(context.Context, json.RawMessage) (interface{}, error) {
 		return map[string]bool{"ok": true}, nil
+	})
+	srv.Handle(ipc.MethodProbeRexSession, func(ctx context.Context, params json.RawMessage) (interface{}, error) {
+		var p ipc.ProbeRexSessionParams
+		if len(params) > 0 && string(params) != "null" {
+			if err := json.Unmarshal(params, &p); err != nil {
+				return nil, fmt.Errorf("invalid params: %w", err)
+			}
+		}
+		res := &ipc.ProbeRexSessionResult{OK: true}
+		if target := strings.TrimSpace(p.Session); target != "" {
+			globalCfg, err := config.LoadGlobal(mgr.paths.ConfigFile())
+			if err != nil {
+				return nil, fmt.Errorf("load global config: %w", err)
+			}
+			sessionID, err := rexlauncher.ResolveSession(ctx, globalCfg.RexLauncher.EffectiveRexPath(), target)
+			if err != nil {
+				return nil, err
+			}
+			res.SessionID = sessionID
+		}
+		return res, nil
 	})
 
 	srv.Handle(ipc.MethodCaptureVerificationPlan, func(ctx context.Context, params json.RawMessage) (interface{}, error) {
@@ -1550,6 +1577,7 @@ func registerHandlers(srv *ipc.Server, mgr *RunManager, d *db.DB, shutdown func(
 			return nil, err
 		}
 		ctx = callerrestrictions.WithLaunchRecord(ctx, p.CallerRestrictions)
+		ctx = rexlauncher.WithLaunchSession(ctx, p.RexSession)
 		runID, err := mgr.handleRerun(integration.WithRemote(ctx, p.BaseRemote), p.RepoID, p.Branch, p.PreviousRunID, p.SkipSteps, p.Intent, p.PRBaseBranch, p.OmitIntent, p.CallerHeadSHA, p.VerificationPlanID, p.ClosingIssueRefs, db.RunPRText{Title: p.PRTitle, Body: p.PRBody}, p.FreshLaunch, p.TranscriptHomes, p.PiProfile, p.ReviewerProfile)
 		if err != nil {
 			return nil, err
@@ -1758,6 +1786,9 @@ func runToInfo(d *db.DB, r *db.Run, steps []*db.StepResult) *ipc.RunInfo {
 		AwaitingAgentSince:       r.AwaitingAgentSince,
 		CreatedAt:                r.CreatedAt,
 		UpdatedAt:                r.UpdatedAt,
+	}
+	if r.RexSession != nil {
+		info.RexSession = *r.RexSession
 	}
 	if r.PRTitle != nil {
 		info.PRTitleDigest = db.PRTextDigest(*r.PRTitle, "")

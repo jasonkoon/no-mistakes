@@ -27,7 +27,15 @@ func StartShellCommand(cmd *exec.Cmd) error {
 // guarantee is best-effort and platform-gated.
 func TerminateShellCommandGroup(cmd *exec.Cmd) {}
 
+func CancelProcessGroup(pgid int) error { return nil }
+
+func TerminateProcessGroup(pgid int) {}
+
 func ShellCommandGroupActive(cmd *exec.Cmd, _ time.Duration) (bool, string, error) {
+	return false, "", errors.New("process-group completion cannot be verified on this platform")
+}
+
+func ProcessGroupActive(pgid int, _ time.Duration) (bool, string, error) {
 	return false, "", errors.New("process-group completion cannot be verified on this platform")
 }
 

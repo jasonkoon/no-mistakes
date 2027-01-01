@@ -83,14 +83,13 @@ func (a *piAgent) runOnce(ctx context.Context, opts RunOpts, strict bool) (*Resu
 		return nil, fmt.Errorf("pi stdin pipe: %w", err)
 	}
 
-	started, err := startNativeAgentCommand(cmd, nativeAgentActivityObserver(opts, "pi"), opts.RequireCompletedChildren)
+	started, err := a.startNativeCommand(ctx, cmd, opts, "pi")
 	if err != nil {
 		_ = stdin.Close()
 		return nil, fmt.Errorf("pi start: %w", err)
 	}
 	defer started.closePipes()
 	pid := started.pid()
-	emitAgentStarted(opts, "pi", pid)
 
 	prompt := buildPiPrompt(opts.Prompt, opts.JSONSchema, strict)
 	stdinErrCh := writeNativeAgentStdin(stdin, prompt)

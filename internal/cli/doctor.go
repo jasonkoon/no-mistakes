@@ -159,6 +159,19 @@ func newDoctorCmd() *cobra.Command {
 						if !doctorProviderPlugins(w, globalCfg.ProviderPlugins, exec.LookPath, ok, fail) {
 							allOK = false
 						}
+						if globalCfg.RexLauncher.Enabled {
+							rexBin := globalCfg.RexLauncher.EffectiveRexPath()
+							if resolved, err := exec.LookPath(rexBin); err != nil {
+								fail("rex launcher  ", fmt.Sprintf("%q not found (%v)", rexBin, err))
+								allOK = false
+							} else {
+								detail := resolved
+								if globalCfg.RexLauncher.Session != "" {
+									detail += fmt.Sprintf(" (default session %s)", globalCfg.RexLauncher.Session)
+								}
+								ok("rex launcher  ", detail)
+							}
+						}
 						cfg := config.Merge(globalCfg, &config.RepoConfig{})
 						if err := cfg.ResolveAgent(cmd.Context(), exec.LookPath); err != nil {
 							fail("gate validation", err.Error())

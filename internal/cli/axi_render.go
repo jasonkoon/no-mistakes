@@ -119,6 +119,7 @@ type runView struct {
 	PiProfile        *agentcfg.PiProfile
 	ReviewerProfile  *agentcfg.ReviewerProfile
 	VerificationPlan *verificationplan.Snapshot
+	RexSession       string
 	// QuotaRouting is the run's parsed quota-aware ordering record, nil when
 	// the feature was off for this run.
 	QuotaRouting *quotarouting.Record
@@ -158,6 +159,7 @@ func runViewFromIPC(r *ipc.RunInfo) runView {
 		PiProfile:          r.PiProfile,
 		ReviewerProfile:    r.ReviewerProfile,
 		VerificationPlan:   r.VerificationPlan,
+		RexSession:         r.RexSession,
 		RetryOf:            r.RetryOf,
 		RetriedBy:          r.RetriedBy,
 	}
@@ -211,6 +213,9 @@ func runViewFromDB(r *db.Run, steps []*db.StepResult, database *db.DB) runView {
 		Status:             string(r.Status),
 		HeadSHA:            r.HeadSHA,
 		AwaitingAgentSince: r.AwaitingAgentSince,
+	}
+	if r.RexSession != nil {
+		rv.RexSession = *r.RexSession
 	}
 	if payload, err := quotarouting.ParseRecord(r.QuotaRouting); err != nil {
 		slog.Warn("run carries an unreadable quota routing record", "run", r.ID, "error", err)
@@ -553,6 +558,9 @@ func runObjectFieldWithKey(key string, rv runView) toon.Field {
 			toon.Field{Key: "model", Value: rv.ReviewerProfile.Model},
 			toon.Field{Key: "effort", Value: string(rv.ReviewerProfile.Effort)},
 		)})
+	}
+	if rv.RexSession != "" {
+		fields = append(fields, toon.Field{Key: "rex_session", Value: rv.RexSession})
 	}
 	if rv.PRURL != "" {
 		fields = append(fields, toon.Field{Key: "pr", Value: rv.PRURL})

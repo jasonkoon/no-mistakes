@@ -298,6 +298,94 @@ func TestInspectorClassifiesAgainstADatabaseOlderThanTheBinary(t *testing.T) {
 	}
 }
 
+func TestInspectorAuthenticatesRexTab2AgentByPIDAndProcessGroup(t *testing.T) {
+	f := newTopologyFixture(t)
+	runRecord, err := f.d.InsertRun(f.repoID, "feature", "head", "base")
+	if err != nil {
+		t.Fatalf("insert run: %v", err)
+	}
+	if err := f.d.UpdateRunStatus(runRecord.ID, types.RunRunning); err != nil {
+		t.Fatalf("start run: %v", err)
+	}
+	step, err := f.d.InsertStepResult(runRecord.ID, types.StepReview)
+	if err != nil {
+		t.Fatalf("insert step: %v", err)
+	}
+	if err := f.d.StartStep(step.ID); err != nil {
+		t.Fatalf("start step: %v", err)
+	}
+	const (
+		rexServerPID = 7000
+		daemonPID    = 5000
+		reviewerPID  = 8100 // child of rex server, NOT daemon
+		toolChildPID = 8150 // child of reviewer
+		reparented   = 8199 // reparented to PID 1, still in reviewer's PGID
+		tab1ShellPID = 8200 // unrelated Tab 1 pane under the same rex server
+	)
+	agentPID := reviewerPID
+	if err := f.d.SetStepAgentActivity(step.ID, "claude started pid=8100", &agentPID); err != nil {
+		t.Fatalf("set agent pid: %v", err)
+	}
+	parents := map[int]int{
+		toolChildPID: reviewerPID,
+		reviewerPID:  rexServerPID,
+		reparented:   1,
+		tab1ShellPID: rexServerPID,
+		rexServerPID: 1,
+	}
+	pgids := map[int]int{
+		reviewerPID:  reviewerPID,
+		toolChildPID: reviewerPID,
+		reparented:   reviewerPID,
+		tab1ShellPID: tab1ShellPID,
+	}
+	inspector := gatecontext.Inspector{
+		DB:             f.d,
+		Paths:          f.p,
+		ParentPID:      func(pid int) (int, error) { return parents[pid], nil },
+		ProcessGroupID: func(pid int) (int, error) { return pgids[pid], nil },
+	}
+
+	// Reviewer descendant outside daemon ancestry, outside managed CWD, without marker: MUST be refused.
+	got, err := inspector.Inspect(context.Background(), gatecontext.Request{
+		CWD:       f.work,
+		PeerPID:   toolChildPID,
+		DaemonPID: daemonPID,
+	})
+	if err != nil {
+		t.Fatalf("inspect Tab 2 tool child: %v", err)
+	}
+	if !got.Nested || !got.AgentDescendant || got.DaemonDescendant || got.RunID != runRecord.ID || got.Phase != types.StepReview {
+		t.Fatalf("Tab 2 tool child classification = %+v", got)
+	}
+
+	// Reparented descendant still inside the reviewer's verified PGID: MUST be refused.
+	gotPGID, err := inspector.Inspect(context.Background(), gatecontext.Request{
+		CWD:       f.work,
+		PeerPID:   reparented,
+		DaemonPID: daemonPID,
+	})
+	if err != nil {
+		t.Fatalf("inspect reparented PGID member: %v", err)
+	}
+	if !gotPGID.Nested || !gotPGID.AgentDescendant || gotPGID.RunID != runRecord.ID || gotPGID.Phase != types.StepReview {
+		t.Fatalf("reparented PGID classification = %+v", gotPGID)
+	}
+
+	// Unrelated Tab 1 pane under the same Rex server: MUST NOT be refused.
+	unrelated, err := inspector.Inspect(context.Background(), gatecontext.Request{
+		CWD:       f.work,
+		PeerPID:   tab1ShellPID,
+		DaemonPID: daemonPID,
+	})
+	if err != nil {
+		t.Fatalf("inspect unrelated Tab 1 pane: %v", err)
+	}
+	if unrelated.Nested {
+		t.Fatalf("unrelated Tab 1 pane falsely classified as nested: %+v", unrelated)
+	}
+}
+
 func newTopologyFixture(t *testing.T) *topologyFixture {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "relocated-nm-home")

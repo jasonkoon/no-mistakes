@@ -35,6 +35,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/procreap"
 	"github.com/kunchenguid/no-mistakes/internal/quotarouting"
 	"github.com/kunchenguid/no-mistakes/internal/reviewqa"
+	"github.com/kunchenguid/no-mistakes/internal/rexlauncher"
 	"github.com/kunchenguid/no-mistakes/internal/runenv"
 	"github.com/kunchenguid/no-mistakes/internal/safeurl"
 	"github.com/kunchenguid/no-mistakes/internal/telemetry"
@@ -347,6 +348,9 @@ func (m *RunManager) loadRecoveredConfig(ctx context.Context, run *db.Run, repo 
 	if err := cfg.ApplyReviewerProfile(run.ReviewerProfile); err != nil {
 		return nil, err
 	}
+	if err := cfg.ApplyRexSession(run.RexSession); err != nil {
+		return nil, err
+	}
 	if err := m.paths.ValidateEvidenceRoot(cfg.Test.Evidence.LocalRoot); err != nil {
 		return nil, err
 	}
@@ -466,6 +470,26 @@ func newConfiguredAgent(ctx context.Context, cfg *config.Config, evidenceRoot st
 			return nil, nil, fmt.Errorf("quota routing agent %q is no longer available", record.CurrentAgent())
 		}
 	}
+	var nativeLauncher agent.NativeCommandLauncher
+	if cfg.RexLauncher.Enabled {
+		session, _, err := cfg.RexLauncher.ResolveSession("")
+		if err != nil {
+			return nil, nil, err
+		}
+		launcher, err := rexlauncher.New(rexlauncher.Config{
+			RexPath:        cfg.RexLauncher.EffectiveRexPath(),
+			Session:        session,
+			SplitDirection: cfg.RexLauncher.EffectiveSplitDirection(),
+			Focus:          cfg.RexLauncher.Focus,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := launcher.Verify(ctx); err != nil {
+			return nil, nil, err
+		}
+		nativeLauncher = launcher
+	}
 	created := make([]agent.Agent, 0, len(agents))
 	for _, name := range agents {
 		next, err := agent.NewWithOptions(name, cfg.AgentPathFor(name), cfg.AgentArgsFor(name), agent.Options{
@@ -473,6 +497,7 @@ func newConfiguredAgent(ctx context.Context, cfg *config.Config, evidenceRoot st
 			DisableProjectSettings: cfg.DisableProjectSettings,
 			Profile:                cfg.AgentProfileFor(name),
 			Environment:            environment,
+			NativeLauncher:         nativeLauncher,
 		})
 		if err != nil {
 			for _, existing := range created {
@@ -1027,6 +1052,7 @@ func (m *RunManager) handlePushReceived(ctx context.Context, params *ipc.PushRec
 		return "", err
 	}
 	ctx = callerrestrictions.WithLaunchRecord(ctx, params.CallerRestrictions)
+	ctx = rexlauncher.WithLaunchSession(ctx, params.RexSession)
 	ctx = integration.WithRemote(ctx, params.BaseRemote)
 	var identityErr error
 	ctx, identityErr = submittedIdentityContext(ctx, params.CommitIdentity)
@@ -1101,6 +1127,7 @@ func (m *RunManager) HandleStartFreshRun(ctx context.Context, params *ipc.StartF
 		return ipc.LaunchReceipt{}, err
 	}
 	ctx = callerrestrictions.WithLaunchRecord(ctx, params.CallerRestrictions)
+	ctx = rexlauncher.WithLaunchSession(ctx, params.RexSession)
 	ctx = integration.WithRemote(ctx, params.BaseRemote)
 	var identityErr error
 	ctx, identityErr = submittedIdentityContext(ctx, params.CommitIdentity)
@@ -1160,6 +1187,9 @@ func (m *RunManager) startFreshLaunch(ctx context.Context, repo *db.Repo, branch
 		if existing != nil {
 			if requested := callerrestrictions.LaunchRecord(ctx); requested != nil && (existing.CallerRestrictions == nil || *requested != *existing.CallerRestrictions) {
 				return "", fmt.Errorf("caller restrictions cannot replace an existing run record")
+			}
+			if requestedRex := rexlauncher.LaunchSession(ctx); requestedRex != "" && (existing.RexSession == nil || *existing.RexSession != requestedRex) {
+				return "", fmt.Errorf("conflicting launch_nonce: Rex session differs from run binding")
 			}
 			if err := matchingIntegrationRequest(ctx, existing); err != nil {
 				return "", err
@@ -1361,9 +1391,14 @@ func receiptForRun(run *db.Run, created bool) (ipc.LaunchReceipt, error) {
 	if created {
 		disposition = "created"
 	}
+	rexSession := ""
+	if run.RexSession != nil {
+		rexSession = *run.RexSession
+	}
 	return ipc.LaunchReceipt{
 		PiProfile:            run.PiProfile,
 		ReviewerProfile:      run.ReviewerProfile,
+		RexSession:           rexSession,
 		RunID:                run.ID,
 		Disposition:          disposition,
 		LaunchNonce:          *run.LaunchNonce,
@@ -1490,6 +1525,9 @@ func (m *RunManager) handleRerun(ctx context.Context, repoID, branch, previousRu
 	}
 	if !freshLaunch && callerrestrictions.LaunchRecord(ctx) == nil {
 		ctx = callerrestrictions.WithLaunchRecord(ctx, selectedRun.CallerRestrictions)
+	}
+	if !freshLaunch && rexlauncher.LaunchSession(ctx) == "" && selectedRun.RexSession != nil {
+		ctx = rexlauncher.WithLaunchSession(ctx, *selectedRun.RexSession)
 	}
 	prURL, err := inheritIntegrationPRURL(ctx, repo, selectedRun)
 	if err != nil {
@@ -1988,6 +2026,32 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 	if identityErr != nil {
 		return "", identityErr
 	}
+
+	// Validate and canonicalize Rex Tab 2 session binding BEFORE superseding
+	// an active run so an unavailable Rex server or bad session never aborts
+	// healthy work or silently falls back to background execution.
+	requestedRexSession := rexlauncher.LaunchSession(ctx)
+	storedRexSession := ""
+	if requestedRexSession != "" || (globalCfgErr == nil && globalCfg.RexLauncher.Enabled) {
+		if globalCfgErr != nil {
+			trackStartFailure("load_global_config")
+			return "", fmt.Errorf("load global config: %w", globalCfgErr)
+		}
+		sessionTarget, rexActive, rexErr := globalCfg.RexLauncher.ResolveSession(requestedRexSession)
+		if rexErr != nil {
+			trackStartFailure("invalid_rex_session")
+			return "", rexErr
+		}
+		if rexActive {
+			resolvedSession, resolveErr := rexlauncher.ResolveSession(ctx, globalCfg.RexLauncher.EffectiveRexPath(), sessionTarget)
+			if resolveErr != nil {
+				trackStartFailure("rex_unavailable")
+				return "", resolveErr
+			}
+			storedRexSession = resolvedSession
+		}
+	}
+
 	// Cancel any active run for this repo+branch.
 	m.cancelActiveRuns(repo.ID, branch)
 	// Under the opt-in rerun_resume, a rerun continues the run it follows -
@@ -2023,7 +2087,7 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 	// independently by the PR step.
 	storedOmitIntent := omitIntent || !globalCfg.PublishesIntentFor(repo.UpstreamURL)
 
-	run, err := m.db.InsertRunWithDestinationAndCallerRestrictions(repo.ID, branch, headSHA, baseSHA, runIntent, launchNonce, validationGeneration, intentDigest, storedPRBaseBranch, storedOmitIntent, plan, prText, homes, destination, restrictions, pin, reviewer)
+	run, err := m.db.InsertRunWithRexSession(repo.ID, branch, headSHA, baseSHA, runIntent, launchNonce, validationGeneration, intentDigest, storedPRBaseBranch, storedOmitIntent, plan, prText, homes, destination, restrictions, storedRexSession, pin, reviewer)
 	if err != nil {
 		trackStartFailure("create_run")
 		return "", fmt.Errorf("create run: %w", err)
@@ -2250,6 +2314,10 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 		}
 	}
 	if err := cfg.ApplyReviewerProfile(run.ReviewerProfile); err != nil {
+		m.db.UpdateRunError(run.ID, err.Error())
+		return "", err
+	}
+	if err := cfg.ApplyRexSession(run.RexSession); err != nil {
 		m.db.UpdateRunError(run.ID, err.Error())
 		return "", err
 	}

@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/kunchenguid/no-mistakes/internal/rexlauncher"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -269,7 +270,7 @@ func (a *fallbackAgent) Close() error {
 }
 
 func isAgentUnavailableError(err error) bool {
-	if err == nil || IsStructuredOutputRejected(err) || IsUnverifiedCompletion(err) {
+	if err == nil || IsStructuredOutputRejected(err) || IsUnverifiedCompletion(err) || rexlauncher.IsLaunchError(err) {
 		return false
 	}
 	var incompatibility *codexSchemaIncompatibility
